@@ -1,0 +1,232 @@
+// Sam Greenfield Insurance — database schema
+// Dev datasource is SQLite (file:./prisma/dev.db); point DATABASE_URL at
+// Postgres/MySQL in production — Prisma's schema is portable across both.
+
+generator client {
+  provider = "prisma-client-js"
+  output   = "../src/generated/prisma"
+}
+
+datasource db {
+  provider = "sqlite"
+  url      = env("DATABASE_URL")
+}
+
+// ---------------------------------------------------------------------------
+// Auth (Better Auth schema — see https://www.better-auth.com/docs/concepts/database)
+// ---------------------------------------------------------------------------
+
+enum Role {
+  CLIENT
+  AGENT
+  ADMIN
+}
+
+model User {
+  id              String    @id @default(cuid())
+  name            String
+  email           String    @unique
+  emailVerified   Boolean   @default(false)
+  image           String?
+  role            Role      @default(CLIENT)
+  phone           String?
+  twoFactorEnabled Boolean  @default(false)
+  failedLoginCount Int      @default(0)
+  lockedUntil     DateTime?
+  lastLoginAt     DateTime?
+  createdAt       DateTime  @default(now())
+  updatedAt       DateTime  @updatedAt
+
+  sessions        Session[]
+  accounts        Account[]
+  policies        Policy[]
+  documents       Document[]
+  quotes          Quote[]
+  auditLogs       AuditLog[]
+
+  @@map("user")
+}
+
+model Session {
+  id        String   @id @default(cuid())
+  token     String   @unique
+  userId    String
+  user      User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  expiresAt DateTime
+  ipAddress String?
+  userAgent String?
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  @@map("session")
+}
+
+// Credential storage (Argon2id password hash lives in Account.password for
+// the "credential" providerId, per Better Auth convention).
+model Account {
+  id                    String    @id @default(cuid())
+  userId                String
+  user                  User      @relation(fields: [userId], references: [id], onDelete: Cascade)
+  accountId             String
+  providerId            String
+  password              String?
+  accessToken           String?
+  refreshToken          String?
+  idToken               String?
+  accessTokenExpiresAt  DateTime?
+  refreshTokenExpiresAt DateTime?
+  scope                 String?
+  createdAt             DateTime  @default(now())
+  updatedAt             DateTime  @updatedAt
+
+  @@map("account")
+}
+
+model Verification {
+  id         String   @id @default(cuid())
+  identifier String
+  value      String
+  expiresAt  DateTime
+  createdAt  DateTime @default(now())
+  updatedAt  DateTime @updatedAt
+
+  @@map("verification")
+}
+
+// ---------------------------------------------------------------------------
+// Insurance domain
+// ---------------------------------------------------------------------------
+
+enum PolicyType {
+  AUTO
+  HOME
+  RENTERS
+  LIFE
+  COMMERCIAL
+  FLOOD
+  MOTORCYCLE
+  UMBRELLA
+}
+
+enum PolicyStatus {
+  ACTIVE
+  PENDING
+  LAPSED
+  CANCELLED
+}
+
+model Policy {
+  id             String       @id @default(cuid())
+  userId         String
+  user           User         @relation(fields: [userId], references: [id], onDelete: Cascade)
+  policyNumber   String       @unique
+  type           PolicyType
+  carrier        String
+  premiumCents   Int
+  status         PolicyStatus @default(PENDING)
+  effectiveDate  DateTime
+  expirationDate DateTime
+  createdAt      DateTime     @default(now())
+  updatedAt      DateTime     @updatedAt
+
+  documents      Document[]
+
+  @@index([userId])
+}
+
+model Document {
+  id          String   @id @default(cuid())
+  userId      String
+  user        User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  policyId    String?
+  policy      Policy?  @relation(fields: [policyId], references: [id], onDelete: SetNull)
+  title       String
+  description String?
+  fileKey     String
+  mimeType    String
+  sizeBytes   Int
+  uploadedAt  DateTime @default(now())
+
+  @@index([userId])
+}
+
+enum QuoteStatus {
+  NEW
+  CONTACTED
+  QUOTED
+  BOUND
+  CLOSED
+}
+
+// Quote requests from the public site. `ssnEnvelope` holds an
+// AES-256-GCM-encrypted, base64-encoded envelope for the (optional) SSN
+// field, which is itself only ever received already-encrypted client-side
+// with the server's RSA-OAEP public key — see src/lib/security/crypto.ts.
+model Quote {
+  id           String      @id @default(cuid())
+  userId       String?
+  user         User?       @relation(fields: [userId], references: [id], onDelete: SetNull)
+  type         PolicyType
+  firstName    String
+  lastName     String
+  email        String
+  phone        String
+  zipCode      String
+  details      String // JSON blob of type-specific answers
+  ssnEnvelope  String? // encrypted-at-rest envelope, see note above
+  status       QuoteStatus @default(NEW)
+  ipHash       String
+  userAgent    String?
+  createdAt    DateTime    @default(now())
+
+  @@index([email])
+}
+
+model ContactMessage {
+  id        String   @id @default(cuid())
+  name      String
+  email     String
+  phone     String?
+  subject   String
+  message   String
+  ipHash    String
+  userAgent String?
+  createdAt DateTime @default(now())
+}
+
+// ---------------------------------------------------------------------------
+// Security auditing
+// ---------------------------------------------------------------------------
+
+enum AuditCategory {
+  AUTH
+  FORM
+  DATA
+  ADMIN
+  SECURITY
+}
+
+enum AuditStatus {
+  SUCCESS
+  FAILURE
+}
+
+model AuditLog {
+  id         String        @id @default(cuid())
+  timestamp  DateTime      @default(now())
+  actorId    String?
+  actor      User?         @relation(fields: [actorId], references: [id], onDelete: SetNull)
+  actorEmail String?
+  action     String
+  category   AuditCategory
+  status     AuditStatus
+  ipHash     String?
+  userAgent  String?
+  targetType String?
+  targetId   String?
+  metadata   String? // JSON blob, never contains raw PII
+
+  @@index([actorId])
+  @@index([category])
+  @@index([timestamp])
+}
